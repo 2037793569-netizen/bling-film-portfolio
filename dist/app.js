@@ -41,7 +41,7 @@
     const eyeCrop = { x:1000, y:910, w:460, h:130, cols:4 };
     // Average pupil positions measured from the exact source frames in 转眼.mp4.
     const eyeFrames = [[1270.5,955],[1191.5,957.5],[1230,957.5],[1207.5,958.5],[1248.5,959.5],[1237.5,960],[1180,961.5],[1264.5,962.5],[1169.5,965.5],[1285.5,967],[1293.5,969.5],[1164,971],[1162,983],[1167.5,992],[1172.5,997],[1181,1007]];
-    let entered = false, landingReady = false, ready = false, scrubReady = false, opening = false, loadProgress = 0, raf = 0, scrollRaf = 0;
+    let entered = false, landingReady = false, ready = false, scrubReady = false, opening = false, raf = 0, scrollRaf = 0;
     let touchStartY = 0;
     let introState = 'cover', transitionPending = false, hashBooting = false, returningToCover = false;
     let target = { x:0, y:-0.65 }, current = { x:0, y:-0.65 };
@@ -92,25 +92,20 @@
       return Promise.resolve(video.play());
     }
     async function bufferFilm(video) {
-      const connection = navigator.connection;
-      // Unknown or slower networks use the fully buffered lightweight film.
-      // Only request 1080p when both the connection and decoder can handle it.
-      let useBalanced = innerWidth >= 1000 && connection && !connection.saveData &&
-        connection.effectiveType === '4g' && connection.downlink >= 5;
-      if (useBalanced && navigator.mediaCapabilities) {
-        try {
-          const support = await navigator.mediaCapabilities.decodingInfo({
-            type:'file', video:{contentType:'video/mp4; codecs="avc1.4D4028"',
-            width:1920, height:1080, bitrate:2200000, framerate:24}
-          });
-          useBalanced = support.supported && support.smooth && support.powerEfficient;
-        } catch { useBalanced = false; }
-      } else { useBalanced = false; }
+      const useBalanced = await startup.quality;
       const source = useBalanced && video.dataset.srcBalanced ? video.dataset.srcBalanced : video.dataset.src;
       video.muted = true; video.defaultMuted = true; video.playsInline = true;
-      const response = await fetch(source, {cache:'force-cache'});
-      if (!response.ok) throw new Error('Film download failed');
-      const blob = await response.blob();
+      let blob;
+      if (video === intro && startup.film) {
+        const pending = startup.film;
+        startup.film = null;
+        blob = await pending;
+      }
+      if (!blob) {
+        const response = await fetch(source, {cache:'force-cache'});
+        if (!response.ok) throw new Error('Film download failed');
+        blob = await response.blob();
+      }
       video.src = URL.createObjectURL(blob);
       video.preload = 'auto';
       await new Promise((resolve, reject) => {
@@ -130,7 +125,7 @@
       opening = false; intro.pause(); intro.classList.add('finished'); document.body.classList.remove('is-opening');
       if (introState === 'cover') setScene('cover');
       captureGazeFrame(); drawEyes(); updateSequence();
-      prepareIntroVideo().then(prepareScrubVideo).catch(() => {});
+      prepareScrubVideo();
     }
     async function playIntro() {
       if (!entered) return;
@@ -156,7 +151,7 @@
       }).catch(() => { aboutPreparation = null; notice(); });
       return aboutPreparation;
     }
-    prepareIntroVideo().then(() => setTimeout(prepareScrubVideo, 800)).catch(notice);
+
 
     function enter() {
       if (entered) return;
@@ -175,9 +170,9 @@
         setTimeout(() => {
           $('loader').hidden = true; document.body.classList.remove('is-loading');
           landingReady = true;
-          if (reduced) finishIntro(); else playIntro();
-        }, reduced ? 0 : 560);
-      }, reduced ? 0 : 160);
+          if (reduced) finishIntro(); else if (opening) playIntro();
+        }, reduced ? 0 : 220);
+      }, 0);
     }
     intro.addEventListener('ended', finishIntro);
     intro.addEventListener('error', () => { finishIntro(); notice(); });
@@ -185,16 +180,19 @@
     about.addEventListener('error', notice); captureGazeFrame();
     $('skip').addEventListener('click', finishIntro); $('enter-now').addEventListener('click', enter); $('replay').addEventListener('click', playIntro);
 
-    const loadStarted = performance.now();
-    const loadTimer = setInterval(() => {
-      if (entered) return clearInterval(loadTimer);
-      const elapsed = performance.now() - loadStarted;
-      const mediaReady = (intro.readyState >= 3 ? 60 : 0) + (ready ? 40 : 0);
-      const pacedProgress = Math.min(100, Math.floor(elapsed / (reduced ? 9 : 30)));
-      loadProgress = Math.max(loadProgress, Math.min(mediaReady, pacedProgress)); $('load-count').textContent = String(loadProgress).padStart(2, '0'); $('load-bar').style.width = loadProgress + '%';
-      $('loader').style.setProperty('--load-ratio', String(loadProgress / 100));
-      if ((loadProgress === 100 && elapsed > (reduced ? 900 : 3100)) || elapsed > 7000) enter();
-    }, 150);
+    const remaining = ms => Math.max(0, startup.start + ms - performance.now());
+    const hello = new Promise(resolve => setTimeout(resolve, remaining(startup.duration)));
+    const film = reduced ? Promise.resolve() : prepareIntroVideo().then(() => {
+      setTimeout(prepareScrubVideo, 800);
+    }).catch(() => {});
+    Promise.all([hello, film]).then(enter);
+    // A stalled opening must not block navigation or start unexpectedly later.
+    setTimeout(() => {
+      if (entered) return;
+      enter();
+      if (intro.readyState < 2) finishIntro();
+    }, remaining(3200));
+    if (startup.skip) enter();
 
     function sequenceProgress() {
       const max = sequence.offsetHeight - innerHeight;
@@ -383,12 +381,12 @@
     if (location.hash && !['#cover', '#mobile-cover'].includes(location.hash)) {
       dismissLoader();
     } else {
-      updateProgress(20);
-      const coverReady = firstCover.decode().then(() => {
-        if (!dismissed) updateProgress(75);
-      }).catch(() => {});
-      const helloDuration = new Promise(resolve => setTimeout(resolve, reduceMotion ? 0 : 1300));
-      limit = setTimeout(dismissLoader, 2300);
+
+      const coverReady = firstCover.decode ? firstCover.decode().catch(() => {}) : Promise.resolve();
+      const remaining = ms => Math.max(0, startup.start + ms - performance.now());
+      const helloDuration = new Promise(resolve => setTimeout(resolve, remaining(startup.duration)));
+      limit = setTimeout(dismissLoader, remaining(1700));
+      if (startup.skip) dismissLoader();
       Promise.all([coverReady, helloDuration]).then(dismissLoader);
     }
     document.querySelectorAll('a[href="#cover"]').forEach(link => { link.href = '#mobile-cover'; });
