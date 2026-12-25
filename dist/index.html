@@ -53,7 +53,7 @@
   }
   </style>
 </head>
-<body class="is-loading" data-release="smooth32">
+<body class="is-loading" data-release="smooth33">
   <div class="page-transition-line" id="page-transition-line" aria-hidden="true"></div>
   <div class="loader" id="loader" role="status" aria-label="Loading films">
     <div class="loader-top"><span class="wordmark">BLING</span><span>AI FILM PORTFOLIO · 2026</span></div>
@@ -807,6 +807,11 @@ body{font-family:var(--body);letter-spacing:-.01em}
         setTimeout(() => {
           $('loader').hidden = true; document.body.classList.remove('is-loading');
           landingReady = true;
+          const destination = snapPages.find(page => '#' + page.id === location.hash);
+          if (destination) {
+            jumpToSection(destination);
+            return;
+          }
           if (reduced) finishIntro(); else if (opening) playIntro();
         }, reduced ? 0 : 220);
       }, 0);
@@ -883,7 +888,12 @@ body{font-family:var(--body);letter-spacing:-.01em}
         return;
       }
       const p = sequenceProgress();
-      if (p > .02 && introState === 'cover' && entered && !returningToCover) startAboutTransition();
+      if (p >= .995 && introState === 'cover' && !returningToCover) {
+        setAboutEndState();
+        if (opening) finishIntro();
+      } else if (p > .02 && introState === 'cover' && entered && !returningToCover) {
+        startAboutTransition();
+      }
       if (p < .015 && introState === 'about' && !hashBooting) resetToCover();
       $('site-header').classList.toggle('over-intro', p < .995);
       if (p < .995) document.querySelectorAll('#main-nav a').forEach(link => link.classList.toggle('active', link.getAttribute('href') === (introState === 'cover' ? '#cover' : '#about')));
@@ -981,6 +991,23 @@ body{font-family:var(--body);letter-spacing:-.01em}
       setAboutEndState();
       updateSequence();
     });
+    function jumpToSection(section) {
+      if (!landingReady) return;
+      setAboutEndState();
+      if (opening) finishIntro();
+      section.scrollIntoView({behavior:'instant'});
+      updateSequence();
+    }
+    for (const section of snapPages) {
+      document.querySelectorAll('a[href="#' + section.id + '"]').forEach(link => {
+        link.addEventListener('click', event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          history.replaceState(null, '', '#' + section.id);
+          jumpToSection(section);
+        });
+      });
+    }
     document.querySelectorAll('.intro-sequence a[href="#about"], #main-nav a[href="#about"]').forEach(link => {
       link.addEventListener('click', event => {
         event.preventDefault();
